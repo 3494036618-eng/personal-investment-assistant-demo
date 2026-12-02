@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowLeft,
@@ -12,22 +12,41 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './api.js';
-import { sampleReports } from './demo-data.js';
 import {
   isCurrentMonitorAnalysis,
   readerVisibleAnalysis,
+  reportHistoryItems,
   sourceExcerpt,
   sourceExcerpts,
+  visibleMonitorRuns,
 } from './report-display.js';
 import './styles.css';
+
+const dayOptions = [
+  ['Mon', '周一'], ['Tue', '周二'], ['Wed', '周三'], ['Thu', '周四'],
+  ['Fri', '周五'], ['Sat', '周六'], ['Sun', '周日'],
+];
+
+const timezoneOptions = [
+  ['Asia/Shanghai', '北京时间'],
+  ['Asia/Hong_Kong', '香港时间'],
+  ['America/New_York', '美东时间'],
+];
+
+const monitorRunLabels = {
+  running: '执行中',
+  completed: '已完成',
+  review_required: '已生成待审核',
+  failed: '执行失败',
+};
 
 function formatDate(value, includeTime = true) {
   if (!value) return '未知';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString('zh-CN', includeTime
-    ? { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }
-    : { year: 'numeric', month: '2-digit', day: '2-digit' });
+    ? { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }
+    : { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
 }
 
 function Navbar({ onHome, isDetail }) {
@@ -42,7 +61,7 @@ function Navbar({ onHome, isDetail }) {
           <button className="nav-back-btn" onClick={onHome} type="button">
             <ArrowLeft size={16} /> 返回首页
           </button>
-        ) : <span className="navbar-date">{formatDate(new Date(), false)}</span>}
+        ) : <span className="navbar-date">2026/07/28</span>}
       </div>
     </nav>
   );
@@ -161,8 +180,8 @@ function StockDialog({ stock, onClose, onSaved }) {
 function DemoNotice() {
   return (
     <aside className="demo-notice" aria-label="体验版说明">
-      <strong>在线体验版</strong>
-      <span>报告为过往演示的历史摘录，附公开出处。关注列表仅保存在当前浏览器。</span>
+      <strong>原版历史回放</strong>
+      <span>展示 2026 年 7 月的报告和执行记录。关注列表及监控设置仅保存在当前浏览器。</span>
     </aside>
   );
 }
@@ -648,6 +667,132 @@ function HistoryList({ items, selectedId, onSelect, type }) {
   );
 }
 
+function MonitorSettings({
+  stockId,
+  settings,
+  runs,
+  onSaved,
+}) {
+  const [draft, setDraft] = useState(settings);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+  const scheduleTimeRef = useRef(null);
+
+  useEffect(() => {
+    setDraft(settings);
+  }, [settings]);
+  if (!draft) return null;
+  const latestScheduledRun = runs.find((run) => run.trigger === 'schedule');
+  const scheduleErrorMessage = latestScheduledRun
+    ? (latestScheduledRun.status === 'failed' ? latestScheduledRun.error_message : null)
+    : draft.last_error_message;
+  const displayedRuns = visibleMonitorRuns(runs);
+
+  function toggleDay(day) {
+    const selected = draft.schedule_days.includes(day);
+    const next = selected ? draft.schedule_days.filter((item) => item !== day) : [...draft.schedule_days, day];
+    if (next.length) setDraft({ ...draft, schedule_days: next });
+  }
+
+  async function save() {
+    setSaving(true);
+    setMessage('');
+    try {
+      const scheduleTime = scheduleTimeRef.current?.value || draft.schedule_time;
+      const saved = await api.saveMonitorSettings(stockId, {
+        enabled: draft.enabled,
+        schedule_time: scheduleTime,
+        schedule_days: draft.schedule_days,
+        timezone: draft.timezone,
+      });
+      setDraft(saved);
+      setMessage('设置已保存');
+      onSaved(saved);
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="detail-card monitor-config-card">
+      <div className="detail-card-title">盘后监控设置</div>
+      <div className="monitor-config-list">
+        <label className="config-row toggle-row">
+          <span>自动执行</span>
+          <input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />
+        </label>
+        <label className="config-row">
+          <span>执行时间</span>
+          <input
+            className="monitor-time-inline"
+            type="time"
+            ref={scheduleTimeRef}
+            value={draft.schedule_time}
+            onChange={(event) => setDraft({ ...draft, schedule_time: event.target.value })}
+          />
+        </label>
+        <label className="config-row">
+          <span>时区</span>
+          <select
+            className="monitor-timezone-inline"
+            value={draft.timezone}
+            onChange={(event) => setDraft({ ...draft, timezone: event.target.value })}
+          >
+            {timezoneOptions.map(([value, label]) => (
+              <option value={value} key={value}>{label}</option>
+            ))}
+          </select>
+        </label>
+        <div className="config-row-block">
+          <span>执行日期</span>
+          <div className="day-picker">
+            {dayOptions.map(([key, label]) => (
+              <button className={`day-btn ${draft.schedule_days.includes(key) ? 'active' : ''}`} onClick={() => toggleDay(key)} key={key} type="button">{label}</button>
+            ))}
+          </div>
+        </div>
+        <div className="config-row"><span>下次执行</span><strong className="next-run">{draft.enabled ? '仅回放历史记录' : '未启用'}</strong></div>
+        {draft.enabled && (
+          <div className="config-row">
+            <span>调度服务</span>
+            <strong className="scheduler-unavailable">历史回放</strong>
+          </div>
+        )}
+        {scheduleErrorMessage && (
+          <div className="monitor-schedule-error">
+            自动任务已触发但执行失败：{scheduleErrorMessage}
+            {draft.next_retry_at && '，系统将自动重试'}
+          </div>
+        )}
+      </div>
+      {message && <div className="monitor-save-status">{message}</div>}
+      <div className="settings-actions">
+        <button className="btn-secondary compact-command" onClick={save} disabled={saving} type="button">
+          {saving ? <RefreshCw className="spin" size={16} /> : <Save size={16} />} 保存设置
+        </button>
+        <button className="btn-run-once compact-command" title="在线回放版保留历史盘后记录" disabled type="button">
+          <RefreshCw size={16} /> 立即执行一次
+        </button>
+      </div>
+      {displayedRuns.length > 0 && (
+        <div className="monitor-runs">
+          <div className="monitor-runs-title">执行记录</div>
+          {displayedRuns.map((run) => (
+            <div className="monitor-run" key={run.id}>
+              <span>{formatDate(run.started_at)}</span>
+              <small className="run-trigger">{run.trigger === 'schedule' ? '自动' : run.trigger === 'manual' ? '手动' : '历史'}</small>
+              <strong className={`run-${run.status}`}>{monitorRunLabels[run.status] || run.status}</strong>
+              {run.error_message && <small>{run.error_message}</small>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ErrorPanel({ error }) {
   if (!error) return null;
   return (
@@ -658,51 +803,86 @@ function ErrorPanel({ error }) {
 }
 
 function DetailPage({ stock, type }) {
-  const history = sampleReports(stock, type);
-  const [selectedId, setSelectedId] = useState(null);
-  const record = history.find((item) => item.id === selectedId) || history[0];
-  const sources = citedEvidence(record, type, stock);
-  const isBrief = type === 'brief';
+  const [record, setRecord] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [settings, setSettings] = useState(null);
+  const [monitorRuns, setMonitorRuns] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
+  async function load() {
+    setLoading(true);
+    setError(null);
+    try {
+      const [historyResult, settingsResult, runsResult] = await Promise.all([
+        api.reportHistory(stock.id, type),
+        type === 'monitor' ? api.monitorSettings(stock.id) : Promise.resolve(null),
+        type === 'monitor' ? api.monitorRuns(stock.id) : Promise.resolve({ items: [] }),
+      ]);
+      const records = reportHistoryItems(historyResult);
+      setHistory(records);
+      setRecord(records[0] || null);
+      setSettings(settingsResult);
+      setMonitorRuns(runsResult.items || []);
+    } catch (requestError) {
+      setError(requestError);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(); }, [stock.id, type]);
+
+  const displaySources = citedEvidence(record, type, stock);
+  const visibleHistory = history;
   return (
     <main className="page detail-page">
       <div className="detail-stock-header">
         <div className="detail-title-group">
-          <h1 className="detail-stock-name">{stock.name} · {isBrief ? '个股简评' : '盘后风险摘要'}</h1>
-          <div className="detail-stock-subtitle">{stock.code} · 关注：{stock.focus.join('、')}</div>
+          <h1 className="detail-stock-name">{stock.name} · {type === 'brief' ? '个股简评' : '盘后风险摘要'}</h1>
+          <div className="detail-stock-subtitle">
+            {stock.code} · {type === 'brief' ? '关注' : '监控'}：
+            {stock.focus.join('、')}
+          </div>
         </div>
+        <button className="btn-generate compact-command" title="在线回放版保留已生成的历史报告" disabled type="button">
+          <RefreshCw size={17} />
+          {type === 'brief' ? '生成最新简评' : '立即执行盘后检查'}
+        </button>
       </div>
       <DemoNotice />
+      <ErrorPanel error={error} />
       <div className="detail-layout-3col">
         <section className="detail-card detail-main">
-          <div className="detail-card-title">{isBrief ? '个股简评样例' : '盘后摘要样例'}</div>
-          {record ? (
-            <ReportContent record={record} type={type} stock={stock} evidence={sources} />
-          ) : (
-            <div className="detail-empty">这个标的已保存在关注列表中。可返回首页打开示例标的查看报告。</div>
-          )}
+          <div className="detail-card-title">{type === 'brief' ? '最新简评' : '本次盘后摘要'}</div>
+          {loading ? (
+            <div className="detail-loading"><RefreshCw className="spin" size={18} /> 正在载入</div>
+          ) : <ReportContent record={record} type={type} stock={stock} evidence={displaySources} />}
         </section>
         <aside className="detail-card detail-sources-col">
           <div className="detail-card-title">引用来源</div>
-          {sources.length ? <SourceList evidence={sources} stockName={stock.name} /> : (
-            <div className="detail-empty">暂无样例来源。</div>
+          {loading ? (
+            <div className="detail-loading">
+              <RefreshCw className="spin" size={18} /> 正在载入引用来源
+            </div>
+          ) : displaySources.length ? (
+            <SourceList evidence={displaySources} stockName={stock.name} />
+          ) : (
+            <div className="detail-empty">生成报告后显示来源。</div>
           )}
         </aside>
         <aside className="detail-history-col">
           <div className="detail-card">
             <div className="detail-card-title">历史记录</div>
-            <HistoryList
-              items={history}
-              selectedId={record?.id}
-              onSelect={(item) => setSelectedId(item.id)}
-              type={type}
-            />
+            <HistoryList items={visibleHistory} selectedId={record?.id} onSelect={setRecord} type={type} />
           </div>
-          {!isBrief && (
-            <div className="detail-card">
-              <div className="detail-card-title">盘后监控</div>
-              <div className="detail-empty">体验版提供历史样例。实时检查和定时任务由完整应用执行。</div>
-            </div>
+          {type === 'monitor' && (
+            <MonitorSettings
+              stockId={stock.id}
+              settings={settings}
+              runs={monitorRuns}
+              onSaved={setSettings}
+            />
           )}
         </aside>
       </div>
